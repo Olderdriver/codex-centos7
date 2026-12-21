@@ -29,7 +29,7 @@ elif [ -r /etc/os-release ]; then
   echo "Release:        $(grep -m1 '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')"
 fi
 if command -v ldd >/dev/null 2>&1; then
-  echo "Host ldd:       $(ldd --version 2>&1 | head -n 1 || true)"
+  echo "Host ldd:       $(ldd --version 2>&1 | sed -n 1p || true)"
 fi
 
 if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "$EXPECTED_ARCH" ]; then
@@ -129,7 +129,7 @@ else
   FAILS=$((FAILS + 1))
 fi
 
-RG_VER="$("$BUNDLE_DIR/bin/rg" --version 2>&1 | head -n 1 || true)"
+RG_VER="$("$BUNDLE_DIR/bin/rg" --version 2>&1 | sed -n 1p || true)"
 if echo "$RG_VER" | grep -q '^ripgrep '; then
   echo "[OK] rg --version    -> $RG_VER"
 else

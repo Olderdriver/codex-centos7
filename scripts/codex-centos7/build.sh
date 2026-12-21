@@ -266,7 +266,7 @@ PY
   fi
   mkdir -p "$WORK_DIR/unpack_rg"
   tar -xzf "$RG_TARBALL" -C "$WORK_DIR/unpack_rg"
-  EXTRACTED_RG="$(find "$WORK_DIR/unpack_rg" -type f -name rg | head -n 1)"
+  EXTRACTED_RG="$(find "$WORK_DIR/unpack_rg" -type f -name rg | sed -n 1p)"
   if [ -z "$EXTRACTED_RG" ] || ! is_static_elf "$EXTRACTED_RG"; then
     echo "error: fallback ripgrep binary is missing or not statically linked" >&2
     exit 1
@@ -278,7 +278,7 @@ fi
 
 HOST_ARCH="$(uname -m)"
 if [ "$HOST_ARCH" = "$ARCH" ]; then
-  RG_VERSION="$("$BUNDLED_RG" --version | head -n 1)"
+  RG_VERSION="$("$BUNDLED_RG" --version | sed -n 1p)"
 else
   RG_VERSION="ripgrep (static musl ${ARCH})"
 fi

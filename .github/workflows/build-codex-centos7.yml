@@ -191,8 +191,8 @@ jobs:
             centos:7.9.2009 \
             bash -euo pipefail -c '
               cat /etc/redhat-release
-              ldd --version | head -n 1
-              bash --version | head -n 1
+              ldd --version | sed -n 1p
+              bash --version | sed -n 1p
 
               mkdir -p /tmp/c7test
               cd /tmp/c7test
@@ -214,11 +214,11 @@ jobs:
               grep -q "danger-full-access" /var/tmp/c7home/.codex/config.toml
 
               # Verify env.sh and install.sh under CentOS 7.9 bash 4.2 + coreutils 8.22
-              bash -euo pipefail -c "source ./env.sh; command -v codex; command -v rg; codex --version; rg --version | head -n 1"
+              bash -euo pipefail -c "source ./env.sh; command -v codex; command -v rg; codex --version; rg --version | sed -n 1p"
               mkdir -p /var/tmp/c7home2
               HOME=/var/tmp/c7home2 ./install.sh --prefix /var/tmp/c7prefix
               /var/tmp/c7prefix/codex --version
-              /var/tmp/c7prefix/rg --version | head -n 1
+              /var/tmp/c7prefix/rg --version | sed -n 1p
 
               # Verify strict-config accepts installed config.toml.example
               EXEC_OUT="$(HOME=/var/tmp/c7home2 /var/tmp/c7prefix/codex --strict-config exec --skip-git-repo-check "ping" 2>&1 || true)"
