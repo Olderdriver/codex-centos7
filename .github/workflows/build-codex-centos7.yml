@@ -1,0 +1,329 @@
+name: Build Codex CLI CentOS 7.9 Bundle
+
+on:
+  schedule:
+    # Daily check at 02:00 UTC (10:00 CST) for new upstream openai/codex releases.
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+    inputs:
+      codex_tag:
+        description: "Upstream openai/codex release tag (e.g. latest or rust-v0.179.0)"
+        required: true
+        default: "latest"
+        type: string
+      arch:
+        description: "Target Linux architecture"
+        required: true
+        default: "x86_64"
+        type: choice
+        options:
+          - x86_64
+          - aarch64
+          - both
+      publish_release:
+        description: "Create or update GitHub Release with built bundles"
+        required: false
+        default: true
+        type: boolean
+      force_rebuild:
+        description: "Rebuild even if the target release assets already exist"
+        required: false
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - "scripts/codex-centos7/**"
+      - ".github/workflows/build-codex-centos7.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-codex-centos7-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Upstream Release
+    runs-on: ubuntu-latest
+    outputs:
+      codex_tag: ${{ steps.meta.outputs.codex_tag }}
+      codex_version: ${{ steps.meta.outputs.codex_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      upstream_url: ${{ steps.meta.outputs.upstream_url }}
+      arches_json: ${{ steps.meta.outputs.arches_json }}
+      should_build: ${{ steps.meta.outputs.should_build }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - name: Query upstream openai/codex release and existing assets
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.codex_tag || 'latest' }}
+          INPUT_ARCH: ${{ inputs.arch || 'x86_64' }}
+          INPUT_PUBLISH: ${{ inputs.publish_release != false && 'true' || 'false' }}
+          INPUT_FORCE: ${{ inputs.force_rebuild == true && 'true' || 'false' }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [ "$INPUT_TAG" = "latest" ]; then
+            API_URL="https://api.github.com/repos/openai/codex/releases/latest"
+          else
+            API_URL="https://api.github.com/repos/openai/codex/releases/tags/${INPUT_TAG}"
+          fi
+
+          curl -fsSL --retry 3 --retry-delay 2 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "User-Agent: codex-centos7-builder" \
+            -o upstream_release.json "$API_URL"
+
+          read -r CODEX_TAG CODEX_VERSION UPSTREAM_URL < <(
+            python3 - upstream_release.json <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          tag = data["tag_name"]
+          ver = tag.removeprefix("rust-v").removeprefix("v")
+          url = data.get("html_url", f"https://github.com/openai/codex/releases/tag/{tag}")
+          print(tag, ver, url)
+          PY
+          )
+
+          RELEASE_TAG="codex-centos7-v${CODEX_VERSION}"
+
+          case "$INPUT_ARCH" in
+            x86_64)  ARCHES_JSON='["x86_64"]' ;;
+            aarch64) ARCHES_JSON='["aarch64"]' ;;
+            both)    ARCHES_JSON='["x86_64","aarch64"]' ;;
+            *)
+              echo "error: unsupported arch '$INPUT_ARCH'" >&2
+              exit 2
+              ;;
+          esac
+
+          SHOULD_PUBLISH="false"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            SHOULD_PUBLISH="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH" = "true" ]; then
+            SHOULD_PUBLISH="true"
+          fi
+
+          SHOULD_BUILD="true"
+          if [ "$EVENT_NAME" != "pull_request" ] && [ "$INPUT_FORCE" != "true" ]; then
+            if gh release view "$RELEASE_TAG" --repo "$REPO" --json assets > existing_release.json 2>/dev/null; then
+              MISSING="$(python3 - existing_release.json "$ARCHES_JSON" "$CODEX_VERSION" <<'PY'
+          import json, sys
+          existing = {a["name"] for a in json.load(open(sys.argv[1], encoding="utf-8")).get("assets", [])}
+          arches = json.loads(sys.argv[2])
+          ver = sys.argv[3]
+          missing = [
+              a for a in arches
+              if f"codex-centos7-{a}-v{ver}.tar.gz" not in existing
+          ]
+          print(",".join(missing))
+          PY
+              )"
+              if [ -z "$MISSING" ] && [ "$SHOULD_PUBLISH" = "true" ]; then
+                echo "[info] Release $RELEASE_TAG already contains all requested assets ($ARCHES_JSON); skipping build."
+                SHOULD_BUILD="false"
+              fi
+            fi
+          fi
+
+          {
+            echo "codex_tag=${CODEX_TAG}"
+            echo "codex_version=${CODEX_VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "upstream_url=${UPSTREAM_URL}"
+            echo "arches_json=${ARCHES_JSON}"
+            echo "should_build=${SHOULD_BUILD}"
+            echo "should_publish=${SHOULD_PUBLISH}"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Resolved Upstream Release"
+            echo "- Upstream tag: \`${CODEX_TAG}\` (${UPSTREAM_URL})"
+            echo "- Target release tag: \`${RELEASE_TAG}\`"
+            echo "- Target architectures: \`${ARCHES_JSON}\`"
+            echo "- Should build: \`${SHOULD_BUILD}\` · Should publish: \`${SHOULD_PUBLISH}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build & Verify (${{ matrix.arch }})
+    needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJson(needs.resolve.outputs.arches_json) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and verify CentOS 7.9 bundle
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODEX_TAG: ${{ needs.resolve.outputs.codex_tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/codex-centos7/build.sh
+          ./scripts/codex-centos7/build.sh \
+            --tag "$CODEX_TAG" \
+            --arch "$ARCH" \
+            --out-dir out \
+            --verify \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Smoke test bundle inside CentOS 7.9 container
+        if: matrix.arch == 'x86_64'
+        env:
+          BUNDLE_NAME: ${{ steps.build.outputs.bundle_name }}
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e BUNDLE_NAME="$BUNDLE_NAME" \
+            -v "$PWD/out:/out:ro" \
+            centos:7.9.2009 \
+            bash -euo pipefail -c '
+              cat /etc/redhat-release
+              ldd --version | head -n 1
+              bash --version | head -n 1
+
+              mkdir -p /tmp/c7test
+              cd /tmp/c7test
+              (cd /out && sha256sum -c "${BUNDLE_NAME}.tar.gz.sha256")
+              tar -xzf "/out/${BUNDLE_NAME}.tar.gz"
+              cd "${BUNDLE_NAME}"
+              sha256sum -c MANIFEST.sha256
+
+              ./check.sh
+
+              # Verify --version does not prematurely write config.toml
+              mkdir -p /var/tmp/c7home
+              HOME=/var/tmp/c7home ./codex --version
+              test ! -e /var/tmp/c7home/.codex/config.toml
+
+              # Verify first real run auto-initializes CentOS 7.9 config.toml
+              HOME=/var/tmp/c7home TERM=xterm-256color ./codex doctor --summary || true
+              test -f /var/tmp/c7home/.codex/config.toml
+              grep -q "danger-full-access" /var/tmp/c7home/.codex/config.toml
+
+              # Verify env.sh and install.sh under CentOS 7.9 bash 4.2 + coreutils 8.22
+              bash -euo pipefail -c "source ./env.sh; command -v codex; command -v rg; codex --version; rg --version | head -n 1"
+              mkdir -p /var/tmp/c7home2
+              HOME=/var/tmp/c7home2 ./install.sh --prefix /var/tmp/c7prefix
+              /var/tmp/c7prefix/codex --version
+              /var/tmp/c7prefix/rg --version | head -n 1
+
+              # Verify strict-config accepts installed config.toml.example
+              EXEC_OUT="$(HOME=/var/tmp/c7home2 /var/tmp/c7prefix/codex --strict-config exec --skip-git-repo-check "ping" 2>&1 || true)"
+              if echo "$EXEC_OUT" | grep -qi "Error loading config.toml"; then
+                echo "strict-config failed inside CentOS 7.9:" >&2
+                echo "$EXEC_OUT" >&2
+                exit 1
+              fi
+              echo "[OK] CentOS 7.9 container verification passed."
+            '
+
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: codex-centos7-${{ matrix.arch }}
+          path: |
+            ${{ steps.build.outputs.tarball_path }}
+            ${{ steps.build.outputs.sha256_path }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Write build summary
+        env:
+          BUNDLE_NAME: ${{ steps.build.outputs.bundle_name }}
+          TARBALL_SIZE: ${{ steps.build.outputs.tarball_size }}
+          TARBALL_SHA256: ${{ steps.build.outputs.tarball_sha256 }}
+          RG_VERSION: ${{ steps.build.outputs.rg_version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          {
+            echo "### Built \`${BUNDLE_NAME}.tar.gz\` (${ARCH})"
+            echo "- Size: \`${TARBALL_SIZE}\`"
+            echo "- SHA-256: \`${TARBALL_SHA256}\`"
+            echo "- Bundled ripgrep: \`${RG_VERSION}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish GitHub Release
+    needs: [resolve, build]
+    if: needs.resolve.outputs.should_build == 'true' && needs.resolve.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: codex-centos7-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CODEX_TAG: ${{ needs.resolve.outputs.codex_tag }}
+          CODEX_VERSION: ${{ needs.resolve.outputs.codex_version }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          UPSTREAM_URL: ${{ needs.resolve.outputs.upstream_url }}
+        run: |
+          set -euo pipefail
+
+          cd release-assets
+          for sha_file in *.sha256; do
+            sha256sum -c "$sha_file"
+          done
+
+          {
+            echo "## Codex CLI v${CODEX_VERSION} — CentOS 7.9 解压即用整合包"
+            echo ""
+            echo "- 上游版本：[\`${CODEX_TAG}\`](${UPSTREAM_URL})"
+            echo "- 适用环境：CentOS 7.9 / RHEL 7.9（\`glibc 2.17\`、Linux 内核 \`3.10\`、无 root、离线/受限环境）"
+            echo "- 静态链接保证：构建阶段已剔除动态链接高版本 glibc 的 \`voice\` 组件，并对包内全部 ELF 二进制强制通过 \`readelf\` 零 \`PT_INTERP\` / 零 \`NEEDED\` 审计；\`x86_64\` 包已在 \`centos:7.9.2009\` 容器内完成全流程冒烟验证。"
+            echo ""
+            echo "### 产物校验（SHA-256）"
+            echo ""
+            echo "| 文件 | 大小 | SHA-256 |"
+            echo "| :--- | :---: | :--- |"
+            for tar_file in *.tar.gz; do
+              size="$(du -h "$tar_file" | awk '{print $1}')"
+              digest="$(sha256sum "$tar_file" | awk '{print $1}')"
+              echo "| \`${tar_file}\` | ${size} | \`${digest}\` |"
+            done
+            echo ""
+            echo "### 快速开始（CentOS 7.9 免 root）"
+            echo ""
+            echo '```bash'
+            echo "sha256sum -c codex-centos7-x86_64-v${CODEX_VERSION}.tar.gz.sha256"
+            echo "tar -xzf codex-centos7-x86_64-v${CODEX_VERSION}.tar.gz"
+            echo "cd codex-centos7-x86_64-v${CODEX_VERSION}"
+            echo "./check.sh"
+            echo "./install.sh   # 或直接 ./codex / source ./env.sh"
+            echo '```'
+          } > ../release-notes.md
+
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "[info] Release $RELEASE_TAG already exists; updating assets and notes..."
+            gh release upload "$RELEASE_TAG" ./* --repo "$REPO" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$REPO" \
+              --title "Codex CLI v${CODEX_VERSION} (CentOS 7.9 Bundle)" \
+              --notes-file ../release-notes.md
+          else
+            gh release create "$RELEASE_TAG" ./* \
+              --repo "$REPO" \
+              --title "Codex CLI v${CODEX_VERSION} (CentOS 7.9 Bundle)" \
+              --notes-file ../release-notes.md
+          fi

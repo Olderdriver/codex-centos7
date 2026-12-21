@@ -1,0 +1,27 @@
+# Codex CLI v{{CODEX_VERSION}} — CentOS 7.9 (glibc 2.17 / kernel 3.10) recommended config
+# Copy to ~/.codex/config.toml (or $CODEX_HOME/config.toml) and adjust as needed.
+# Validated against: codex --strict-config
+
+# CentOS 7.9 uses Linux kernel 3.10, which lacks Landlock and modern Linux sandbox
+# primitives. Use danger-full-access so shell commands execute without kernel ENOSYS errors.
+sandbox_mode = "danger-full-access"
+
+# Prompt before running shell commands ("on-request") or run unattended ("never").
+approval_policy = "on-request"
+
+# Avoid startup update probes (especially helpful on offline/restricted enterprise hosts).
+check_for_update_on_startup = false
+
+# ---------------------------------------------------------------------------
+# Optional: Custom OpenAI-Compatible Responses API Gateway
+# Uncomment and edit the block below if you use an internal proxy/gateway.
+# Note: Codex CLI v{{CODEX_VERSION}} requires wire_api = "responses".
+# ---------------------------------------------------------------------------
+# model_provider = "custom"
+# model = "gpt-5.4"
+#
+# [model_providers.custom]
+# name = "Custom OpenAI-Compatible"
+# base_url = "https://your-gateway.example.com/v1"
+# env_key = "OPENAI_API_KEY"
+# wire_api = "responses"

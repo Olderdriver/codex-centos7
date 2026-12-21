@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve bundle root even when invoked through symlinks (e.g. ./codex or ~/.local/bin/codex).
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED_PATH="$(readlink -f "$SCRIPT_PATH" 2>/dev/null || true)"
+  if [ -n "$RESOLVED_PATH" ]; then
+    SCRIPT_PATH="$RESOLVED_PATH"
+  fi
+fi
+
+BIN_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+BUNDLE_DIR="$(cd "$BIN_DIR/.." && pwd)"
+REAL_CODEX="$BUNDLE_DIR/package/bin/codex"
+BUNDLED_PATH_DIR="$BUNDLE_DIR/package/codex-path"
+BUNDLED_CA="$BUNDLE_DIR/certs/cacert.pem"
+
+if [ ! -x "$REAL_CODEX" ]; then
+  echo "error: codex binary not found or not executable: $REAL_CODEX" >&2
+  exit 1
+fi
+
+# Ensure bundled static ripgrep (rg) is available on PATH.
+if [ -d "$BUNDLED_PATH_DIR" ]; then
+  case ":${PATH:-}:" in
+    *":$BUNDLED_PATH_DIR:"*) ;;
+    *) export PATH="$BUNDLED_PATH_DIR${PATH:+:$PATH}" ;;
+  esac
+fi
+
+# Provide an up-to-date Mozilla CA bundle by default so ancient CentOS 7.9 CA stores do not fail TLS.
+# Set CODEX_USE_SYSTEM_CA=1 or explicitly export SSL_CERT_FILE to use a corporate/system CA bundle instead.
+if [ -z "${SSL_CERT_FILE:-}" ] && [ "${CODEX_USE_SYSTEM_CA:-0}" != "1" ] && [ -r "$BUNDLED_CA" ]; then
+  export SSL_CERT_FILE="$BUNDLED_CA"
+fi
+
+# On first real run, initialize a CentOS 7.9-safe config.toml if none exists yet.
+# Existing user config is never overwritten. Set CODEX_NO_AUTO_CONFIG=1 to opt out.
+SHOULD_AUTO_INIT=1
+if [ "${CODEX_NO_AUTO_CONFIG:-0}" = "1" ]; then
+  SHOULD_AUTO_INIT=0
+elif [ "$#" -gt 0 ]; then
+  case "$1" in
+    -V|--version|-h|--help|help)
+      SHOULD_AUTO_INIT=0
+      ;;
+  esac
+fi
+
+if [ "$SHOULD_AUTO_INIT" = "1" ] && [ -n "${CODEX_HOME:-${HOME:-}}" ]; then
+  TARGET_CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+  TARGET_CONFIG="$TARGET_CODEX_HOME/config.toml"
+  if [ ! -e "$TARGET_CONFIG" ]; then
+    {
+      mkdir -p "$TARGET_CODEX_HOME" && cat > "$TARGET_CONFIG" <<'EOF'
+# Auto-initialized by codex-centos7 bundle for CentOS 7.9 (kernel 3.10) compatibility.
+# See config.toml.example in the bundle directory for custom provider & full options.
+sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+check_for_update_on_startup = false
+EOF
+    } 2>/dev/null || true
+  fi
+fi
+
+exec "$REAL_CODEX" "$@"

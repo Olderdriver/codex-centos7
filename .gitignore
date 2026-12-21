@@ -1,0 +1,6 @@
+out/
+.DS_Store
+*.swp
+*.tmp
+*.tar.gz
+*.tar.gz.sha256
